@@ -138,6 +138,7 @@ npm install
 2. Set your values in `server/.env`:
    - `PORT=5000` (port for the Express server)
    - `TMDB_ACCESS_TOKEN=` (your TMDB API Read Access Token for v3 Bearer authentication)
+   - `CLIENT_ORIGIN=http://localhost:5173` (allowed frontend origin(s) for CORS; supports a comma-separated list such as `https://your-app.vercel.app,http://localhost:5173` and defaults to `http://localhost:5173`)
 
 ### Optional Frontend API URL (`VITE_API_BASE_URL`)
 By default, the frontend sends API requests to `http://localhost:5000/api`. To point to a different non-secret backend URL during development or build, set `VITE_API_BASE_URL` (for example in `client/.env.local`, which is ignored by `.gitignore`):
@@ -195,9 +196,29 @@ curl.exe "http://localhost:5000/api/movies/search?query="
 curl.exe http://localhost:5000/api/movies/abc
 ```
 
+## Deployment Overview (Render & Vercel)
+
+### Backend on Render (`server/`)
+- **Root Directory:** `server`
+- **Build Command:** `npm install`
+- **Start Command:** `npm start`
+- **Environment Variables:**
+  - `TMDB_ACCESS_TOKEN`: Your TMDB API Read Access Token (never commit to GitHub).
+  - `CLIENT_ORIGIN`: Your deployed Vercel frontend origin (for example `https://your-app.vercel.app`). Multiple origins can be comma-separated (`https://your-app.vercel.app,http://localhost:5173`); invalid or wildcard (`*`) entries are ignored, falling back to `http://localhost:5173`.
+  - `PORT`: Provided automatically by Render.
+- `server/src/app.js` enables `app.set('trust proxy', 1)` so per-IP rate limiting resolves client IPs accurately behind Render's reverse proxy.
+
+### Frontend on Vercel (`client/`)
+- **Framework Preset:** `Vite`
+- **Root Directory:** `client`
+- **Build Command:** `npm run build`
+- **Output Directory:** `dist`
+- **Environment Variables:**
+  - `VITE_API_BASE_URL`: Your Render backend API base URL (for example `https://your-service.onrender.com/api`). Never place TMDB tokens in Vercel or `VITE_*` variables.
+
 ## Security Precautions
 
 - **Never commit API secrets to GitHub.** `server/.env` is ignored by `.gitignore` (`.env` and `.env.*`), while `!.env.example` remains trackable with empty placeholder variable names only.
 - **Never store secrets in the frontend** (`client/`), HTML, public files, or `VITE_*` environment variables. All authenticated TMDB requests must pass through the backend.
 - **Never log or return credentials.** `server/src/services/tmdbService.js` and `server/src/middleware/errorHandler.js` never log `Authorization` headers, token values, or raw upstream error objects.
-- **CORS is not authentication.** Restricting CORS to `http://localhost:5173` prevents unauthorized browser origins from reading responses, while rate limiting and strict input validation protect the public endpoints from direct HTTP abuse.
+- **CORS is not authentication.** Restricting CORS to the origins configured in `CLIENT_ORIGIN` prevents unauthorized browser origins from reading responses, while rate limiting and strict input validation protect the public endpoints from direct HTTP abuse.
