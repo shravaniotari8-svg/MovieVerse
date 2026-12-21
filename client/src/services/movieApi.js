@@ -61,7 +61,7 @@ async function safeParseJson(response) {
   }
 }
 
-async function requestJson(endpoint, { signal, retry } = {}) {
+async function requestPayload(endpoint, { signal, retry } = {}) {
   const maxWindowMs = retry?.maxWindowMs ?? DEFAULT_RETRY_WINDOW_MS;
   const initialDelayMs = retry?.initialDelayMs ?? DEFAULT_INITIAL_RETRY_DELAY_MS;
   const maxDelayMs = retry?.maxDelayMs ?? DEFAULT_MAX_RETRY_DELAY_MS;
@@ -102,7 +102,7 @@ async function requestJson(endpoint, { signal, retry } = {}) {
       if (!response.ok || !payload.success) {
         throw new Error(payload.message || 'Unable to fetch movie data right now.');
       }
-      return payload.data;
+      return payload;
     }
 
     const remainingMs = deadline - Date.now();
@@ -125,6 +125,11 @@ async function requestJson(endpoint, { signal, retry } = {}) {
   }
 }
 
+async function requestJson(endpoint, options) {
+  const payload = await requestPayload(endpoint, options);
+  return payload.data;
+}
+
 export function getTrendingMovies(options) {
   return requestJson('/movies/trending', options);
 }
@@ -136,4 +141,32 @@ export function searchMovies(query, options) {
 
 export function getMovieDetails(movieId, options) {
   return requestJson(`/movies/${encodeURIComponent(movieId)}`, options);
+}
+
+export async function discoverMovies({ genre = '', category = '', page = 1 } = {}, options) {
+  const params = new URLSearchParams();
+  if (genre) {
+    params.set('genre', genre);
+  }
+  if (category) {
+    params.set('category', category);
+  }
+  if (page && page > 1) {
+    params.set('page', String(page));
+  }
+
+  const queryString = params.toString();
+  const endpoint = queryString ? `/movies/discover?${queryString}` : '/movies/discover';
+  const payload = await requestPayload(endpoint, options);
+
+  return {
+    movies: Array.isArray(payload.data) ? payload.data : [],
+    meta: payload.meta ?? {
+      page,
+      totalPages: 1,
+      totalResults: Array.isArray(payload.data) ? payload.data.length : 0,
+      genre: genre || null,
+      category: category || null,
+    },
+  };
 }

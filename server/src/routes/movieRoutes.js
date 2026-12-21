@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import {
+  getDiscoverMovies,
   getMovieDetails,
   getTrendingMovies,
   searchMoviesHandler,
@@ -17,6 +18,7 @@ router.use(moviesRateLimiter);
 
 router.get('/trending', getTrendingMovies);
 router.get('/search', searchMoviesHandler);
+router.get('/discover', getDiscoverMovies);
 router.get('/:id', getMovieDetails);
 
 export default router;

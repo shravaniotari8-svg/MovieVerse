@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import DiscoverControls from './components/DiscoverControls.jsx';
 import HeroSection from './components/HeroSection.jsx';
 import HistoryView from './components/HistoryView.jsx';
 import MovieDetails from './components/MovieDetails.jsx';
 import MovieGrid from './components/MovieGrid.jsx';
 import Navbar from './components/Navbar.jsx';
 import {
+  EmptyCollectionState,
   EmptySearchState,
   ErrorState,
   HeroSkeleton,
@@ -13,10 +15,16 @@ import {
 } from './components/StateFeedback.jsx';
 import WishlistView from './components/WishlistView.jsx';
 import {
+  discoverMovies,
   getMovieDetails,
   getTrendingMovies,
   searchMovies,
 } from './services/movieApi.js';
+import {
+  formatDiscoverHeading,
+  isSupportedCategorySlug,
+  isSupportedGenreSlug,
+} from './utils/discoverOptions.js';
 import {
   loadHistory,
   loadWishlist,
@@ -34,19 +42,66 @@ function parseRouteFromLocation() {
   const state = window.history.state || {};
 
   if (pathPart === '/wishlist') {
-    return { view: 'wishlist', query: '', movieId: null, returnView: 'home', returnQuery: '' };
+    return {
+      view: 'wishlist',
+      query: '',
+      genre: '',
+      category: '',
+      movieId: null,
+      returnView: 'home',
+      returnQuery: '',
+      returnGenre: '',
+      returnCategory: '',
+    };
   }
 
   if (pathPart === '/history') {
-    return { view: 'history', query: '', movieId: null, returnView: 'home', returnQuery: '' };
+    return {
+      view: 'history',
+      query: '',
+      genre: '',
+      category: '',
+      movieId: null,
+      returnView: 'home',
+      returnQuery: '',
+      returnGenre: '',
+      returnCategory: '',
+    };
   }
 
   if (pathPart === '/search') {
     const params = new URLSearchParams(queryPart);
     const q = (params.get('q') || '').trim();
     if (q) {
-      return { view: 'search', query: q, movieId: null, returnView: 'home', returnQuery: '' };
+      return {
+        view: 'search',
+        query: q,
+        genre: '',
+        category: '',
+        movieId: null,
+        returnView: 'home',
+        returnQuery: '',
+        returnGenre: '',
+        returnCategory: '',
+      };
     }
+  }
+
+  if (pathPart === '/discover') {
+    const params = new URLSearchParams(queryPart);
+    const rawGenre = (params.get('genre') || '').trim().toLowerCase();
+    const rawCategory = (params.get('category') || '').trim().toLowerCase();
+    return {
+      view: 'discover',
+      query: '',
+      genre: isSupportedGenreSlug(rawGenre) ? rawGenre : '',
+      category: isSupportedCategorySlug(rawCategory) ? rawCategory : '',
+      movieId: null,
+      returnView: 'home',
+      returnQuery: '',
+      returnGenre: '',
+      returnCategory: '',
+    };
   }
 
   const movieMatch = pathPart.match(/^\/movie\/([1-9]\d*)$/);
@@ -54,13 +109,27 @@ function parseRouteFromLocation() {
     return {
       view: 'details',
       query: state.returnQuery || '',
+      genre: state.returnGenre || '',
+      category: state.returnCategory || '',
       movieId: Number(movieMatch[1]),
       returnView: state.returnView || 'home',
       returnQuery: state.returnQuery || '',
+      returnGenre: state.returnGenre || '',
+      returnCategory: state.returnCategory || '',
     };
   }
 
-  return { view: 'home', query: '', movieId: null, returnView: 'home', returnQuery: '' };
+  return {
+    view: 'home',
+    query: '',
+    genre: '',
+    category: '',
+    movieId: null,
+    returnView: 'home',
+    returnQuery: '',
+    returnGenre: '',
+    returnCategory: '',
+  };
 }
 
 function buildHashForRoute(route) {
@@ -71,6 +140,17 @@ function buildHashForRoute(route) {
       return '#/history';
     case 'search':
       return `#/search?q=${encodeURIComponent(route.query)}`;
+    case 'discover': {
+      const params = new URLSearchParams();
+      if (route.genre) {
+        params.set('genre', route.genre);
+      }
+      if (route.category) {
+        params.set('category', route.category);
+      }
+      const qs = params.toString();
+      return qs ? `#/discover?${qs}` : '#/discover';
+    }
     case 'details':
       return `#/movie/${route.movieId}`;
     default:
@@ -82,6 +162,8 @@ function getBackLabel(returnView) {
   switch (returnView) {
     case 'search':
       return 'Back to Search Results';
+    case 'discover':
+      return 'Back to Discovery';
     case 'wishlist':
       return 'Back to Wishlist';
     case 'history':
@@ -98,6 +180,21 @@ export default function App() {
   const [trendingLoading, setTrendingLoading] = useState(true);
   const [trendingError, setTrendingError] = useState(null);
   const [trendingAttempt, setTrendingAttempt] = useState(0);
+
+  const [discoverState, setDiscoverState] = useState({
+    key: '',
+    movies: [],
+    page: 1,
+    totalPages: 1,
+    totalResults: 0,
+  });
+  const [discoverLoading, setDiscoverLoading] = useState(false);
+  const [discoverError, setDiscoverError] = useState(null);
+  const [discoverAttempt, setDiscoverAttempt] = useState(0);
+  const [discoverLoadingMore, setDiscoverLoadingMore] = useState(false);
+  const [discoverLoadMoreError, setDiscoverLoadMoreError] = useState(null);
+  const lastDiscoverLoadedRef = useRef({ key: '', attempt: 0 });
+  const loadMoreControllerRef = useRef(null);
 
   const [searchResults, setSearchResults] = useState([]);
   const [searchLoading, setSearchLoading] = useState(false);
@@ -157,6 +254,81 @@ export default function App() {
     loadTrending();
     return () => controller.abort();
   }, [trendingAttempt]);
+
+  useEffect(() => {
+    if (route.view !== 'discover') {
+      return undefined;
+    }
+
+    const targetKey = `${route.genre}|${route.category}`;
+
+    if (loadMoreControllerRef.current) {
+      loadMoreControllerRef.current.abort();
+      loadMoreControllerRef.current = null;
+    }
+    setDiscoverLoadingMore(false);
+    setDiscoverLoadMoreError(null);
+
+    if (
+      lastDiscoverLoadedRef.current.key === targetKey &&
+      lastDiscoverLoadedRef.current.attempt === discoverAttempt
+    ) {
+      setDiscoverLoading(false);
+      setDiscoverError(null);
+      return undefined;
+    }
+
+    const controller = new AbortController();
+
+    async function loadDiscover() {
+      setDiscoverLoading(true);
+      setDiscoverError(null);
+      setDiscoverState({
+        key: targetKey,
+        movies: [],
+        page: 1,
+        totalPages: 1,
+        totalResults: 0,
+      });
+
+      try {
+        const result = await discoverMovies(
+          { genre: route.genre, category: route.category, page: 1 },
+          { signal: controller.signal },
+        );
+
+        if (controller.signal.aborted) {
+          return;
+        }
+
+        lastDiscoverLoadedRef.current = { key: targetKey, attempt: discoverAttempt };
+        setDiscoverState({
+          key: targetKey,
+          movies: result.movies,
+          page: result.meta.page,
+          totalPages: result.meta.totalPages,
+          totalResults: result.meta.totalResults,
+        });
+      } catch (err) {
+        if (err?.name !== 'AbortError') {
+          setDiscoverError(err.message || 'Unable to load recommended movies.');
+        }
+      } finally {
+        if (!controller.signal.aborted) {
+          setDiscoverLoading(false);
+        }
+      }
+    }
+
+    loadDiscover();
+    return () => controller.abort();
+  }, [route.view, route.genre, route.category, discoverAttempt]);
+
+  useEffect(() => () => {
+    if (loadMoreControllerRef.current) {
+      loadMoreControllerRef.current.abort();
+    }
+  }, []);
 
   const activeQuery = route.view === 'search' ? route.query : '';
 
@@ -226,6 +398,9 @@ export default function App() {
     for (const movie of trendingMovies) {
       if (movie?.id) map.set(movie.id, movie);
     }
+    for (const movie of discoverState.movies) {
+      if (movie?.id) map.set(movie.id, movie);
+    }
     for (const movie of searchResults) {
       if (movie?.id) map.set(movie.id, movie);
     }
@@ -236,7 +411,7 @@ export default function App() {
       if (movie?.id) map.set(movie.id, movie);
     }
     return map;
-  }, [trendingMovies, searchResults, wishlist, movieCache]);
+  }, [trendingMovies, discoverState.movies, searchResults, wishlist, movieCache]);
 
   useEffect(() => {
     if (route.view !== 'history' || historyEntries.length === 0) {
@@ -274,7 +449,8 @@ export default function App() {
           if (result.status === 'fulfilled' && result.value?.id) {
             fetched[result.value.id] = result.value;
           } else if (result.status === 'rejected' && result.reason?.name !== 'AbortError') {
-            firstErrorMessage = firstErrorMessage || result.reason?.message || 'Unable to load movie details.';
+            firstErrorMessage =
+              firstErrorMessage || result.reason?.message || 'Unable to load movie details.';
           }
         }
 
@@ -293,7 +469,7 @@ export default function App() {
     return () => controller.abort();
   }, [route.view, historyEntries, knownMoviesById, historyHydrateAttempt]);
 
-  function navigateTo(nextRoute) {
+  function navigateTo(nextRoute, { scrollTop = true } = {}) {
     const currentHash = window.location.hash || '#/';
     const nextHash = buildHashForRoute(nextRoute);
     if (currentHash !== nextHash) {
@@ -301,6 +477,8 @@ export default function App() {
         {
           returnView: nextRoute.returnView || 'home',
           returnQuery: nextRoute.returnQuery || '',
+          returnGenre: nextRoute.returnGenre || '',
+          returnCategory: nextRoute.returnCategory || '',
           fromInApp: Boolean(nextRoute.fromInApp),
         },
         '',
@@ -308,26 +486,190 @@ export default function App() {
       );
     }
     setRoute(nextRoute);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    if (scrollTop) {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
   }
 
   function handleNavigate(target) {
     setDetailsError(null);
     if (target === 'wishlist') {
-      navigateTo({ view: 'wishlist', query: '', movieId: null, returnView: 'home', returnQuery: '' });
+      navigateTo({
+        view: 'wishlist',
+        query: '',
+        genre: '',
+        category: '',
+        movieId: null,
+        returnView: 'home',
+        returnQuery: '',
+        returnGenre: '',
+        returnCategory: '',
+      });
       return;
     }
     if (target === 'history') {
-      navigateTo({ view: 'history', query: '', movieId: null, returnView: 'home', returnQuery: '' });
+      navigateTo({
+        view: 'history',
+        query: '',
+        genre: '',
+        category: '',
+        movieId: null,
+        returnView: 'home',
+        returnQuery: '',
+        returnGenre: '',
+        returnCategory: '',
+      });
       return;
     }
     setSearchResults([]);
     setSearchError(null);
-    navigateTo({ view: 'home', query: '', movieId: null, returnView: 'home', returnQuery: '' });
+    navigateTo({
+      view: 'home',
+      query: '',
+      genre: '',
+      category: '',
+      movieId: null,
+      returnView: 'home',
+      returnQuery: '',
+      returnGenre: '',
+      returnCategory: '',
+    });
   }
 
   function handleSearch(query) {
-    navigateTo({ view: 'search', query, movieId: null, returnView: 'home', returnQuery: '' });
+    navigateTo({
+      view: 'search',
+      query,
+      genre: '',
+      category: '',
+      movieId: null,
+      returnView: 'home',
+      returnQuery: '',
+      returnGenre: '',
+      returnCategory: '',
+    });
+  }
+
+  function handleSelectDiscoverGenre(nextGenre) {
+    const currentGenre = route.view === 'discover' ? route.genre : '';
+    const currentCategory = route.view === 'discover' ? route.category : '';
+
+    if (route.view === 'discover' && nextGenre === currentGenre) {
+      return;
+    }
+    if (route.view === 'home' && !nextGenre) {
+      return;
+    }
+
+    if (!nextGenre && !currentCategory) {
+      handleNavigate('home');
+      return;
+    }
+
+    navigateTo(
+      {
+        view: 'discover',
+        query: '',
+        genre: nextGenre,
+        category: currentCategory,
+        movieId: null,
+        returnView: 'home',
+        returnQuery: '',
+        returnGenre: '',
+        returnCategory: '',
+      },
+      { scrollTop: route.view !== 'discover' },
+    );
+  }
+
+  function handleSelectDiscoverCategory(nextCategory) {
+    const currentGenre = route.view === 'discover' ? route.genre : '';
+    const currentCategory = route.view === 'discover' ? route.category : '';
+
+    if (route.view === 'discover' && nextCategory === currentCategory) {
+      return;
+    }
+    if (route.view === 'home' && !nextCategory) {
+      return;
+    }
+
+    if (!currentGenre && !nextCategory) {
+      handleNavigate('home');
+      return;
+    }
+
+    navigateTo(
+      {
+        view: 'discover',
+        query: '',
+        genre: currentGenre,
+        category: nextCategory,
+        movieId: null,
+        returnView: 'home',
+        returnQuery: '',
+        returnGenre: '',
+        returnCategory: '',
+      },
+      { scrollTop: route.view !== 'discover' },
+    );
+  }
+
+  async function handleLoadMoreDiscover() {
+    if (
+      route.view !== 'discover' ||
+      discoverLoading ||
+      discoverLoadingMore ||
+      discoverState.page >= discoverState.totalPages
+    ) {
+      return;
+    }
+
+    const targetKey = `${route.genre}|${route.category}`;
+    const nextPage = discoverState.page + 1;
+
+    if (loadMoreControllerRef.current) {
+      loadMoreControllerRef.current.abort();
+    }
+    const controller = new AbortController();
+    loadMoreControllerRef.current = controller;
+
+    setDiscoverLoadingMore(true);
+    setDiscoverLoadMoreError(null);
+
+    try {
+      const result = await discoverMovies(
+        { genre: route.genre, category: route.category, page: nextPage },
+        { signal: controller.signal },
+      );
+
+      if (controller.signal.aborted) {
+        return;
+      }
+
+      setDiscoverState((prev) => {
+        if (prev.key !== targetKey) {
+          return prev;
+        }
+        const seen = new Set(prev.movies.map((m) => m.id));
+        const appended = result.movies.filter((m) => !seen.has(m.id));
+        return {
+          key: targetKey,
+          movies: [...prev.movies, ...appended],
+          page: result.meta.page,
+          totalPages: result.meta.totalPages,
+          totalResults: result.meta.totalResults,
+        };
+      });
+    } catch (err) {
+      if (err?.name !== 'AbortError') {
+        setDiscoverLoadMoreError(err.message || 'Unable to load more movies.');
+      }
+    } finally {
+      if (!controller.signal.aborted) {
+        setDiscoverLoadingMore(false);
+        loadMoreControllerRef.current = null;
+      }
+    }
   }
 
   function handleSelectMovie(movieId) {
@@ -338,13 +680,29 @@ export default function App() {
           ? route.returnQuery
           : route.query
         : '';
+    const returnGenre =
+      returnView === 'discover'
+        ? route.view === 'details'
+          ? route.returnGenre
+          : route.genre
+        : '';
+    const returnCategory =
+      returnView === 'discover'
+        ? route.view === 'details'
+          ? route.returnCategory
+          : route.category
+        : '';
 
     navigateTo({
       view: 'details',
       query: returnQuery,
+      genre: returnGenre,
+      category: returnCategory,
       movieId,
       returnView,
       returnQuery,
+      returnGenre,
+      returnCategory,
       fromInApp: route.view !== 'details',
     });
   }
@@ -359,21 +717,39 @@ export default function App() {
       navigateTo({
         view: 'search',
         query: route.returnQuery,
+        genre: '',
+        category: '',
         movieId: null,
         returnView: 'home',
         returnQuery: '',
+        returnGenre: '',
+        returnCategory: '',
+      });
+      return;
+    }
+    if (route.returnView === 'discover') {
+      navigateTo({
+        view: 'discover',
+        query: '',
+        genre: route.returnGenre,
+        category: route.returnCategory,
+        movieId: null,
+        returnView: 'home',
+        returnQuery: '',
+        returnGenre: '',
+        returnCategory: '',
       });
       return;
     }
     if (route.returnView === 'wishlist') {
-      navigateTo({ view: 'wishlist', query: '', movieId: null, returnView: 'home', returnQuery: '' });
+      handleNavigate('wishlist');
       return;
     }
     if (route.returnView === 'history') {
-      navigateTo({ view: 'history', query: '', movieId: null, returnView: 'home', returnQuery: '' });
+      handleNavigate('history');
       return;
     }
-    navigateTo({ view: 'home', query: '', movieId: null, returnView: 'home', returnQuery: '' });
+    handleNavigate('home');
   }
 
   function handleToggleWishlist(movie) {
@@ -406,11 +782,14 @@ export default function App() {
     trendingMovies.find((movie) => Boolean(movie.backdrop_path)) || trendingMovies[0] || null;
 
   const backLabel = getBackLabel(route.returnView);
+  const activeNav = route.view === 'discover' ? 'home' : route.view;
+  const discoverHeading = formatDiscoverHeading(route.genre, route.category);
+  const hasMoreDiscover = discoverState.page < discoverState.totalPages;
 
   return (
     <div className="min-h-screen flex flex-col bg-[#0a0a0d] text-[#f5f3ee]">
       <Navbar
-        activeNav={route.view}
+        activeNav={activeNav}
         wishlistCount={wishlist.length}
         historyCount={historyEntries.length}
         searchQuery={activeQuery}
@@ -513,11 +892,114 @@ export default function App() {
           </section>
         )}
 
+        {route.view === 'discover' && (
+          <div className="space-y-8">
+            <DiscoverControls
+              selectedGenre={route.genre}
+              selectedCategory={route.category}
+              isDiscoverActive
+              onSelectGenre={handleSelectDiscoverGenre}
+              onSelectCategory={handleSelectDiscoverCategory}
+              onReset={() => handleNavigate('home')}
+            />
+
+            <section aria-label="Filtered movie recommendations" className="space-y-6">
+              <div className="flex flex-wrap items-end justify-between gap-4 border-b border-white/10 pb-4">
+                <div>
+                  <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[#c9a84c]">
+                    Curated Discovery
+                  </p>
+                  <h1 className="mt-1 font-display text-2xl sm:text-3xl font-bold text-[#f5f3ee]">
+                    {discoverHeading}
+                  </h1>
+                </div>
+                {!discoverLoading && !discoverError && (
+                  <span className="text-xs sm:text-sm text-[#a19e96]">
+                    Showing {discoverState.movies.length}
+                    {discoverState.totalResults > discoverState.movies.length
+                      ? ` of ${discoverState.totalResults.toLocaleString()}`
+                      : ''}{' '}
+                    {discoverState.movies.length === 1 ? 'title' : 'titles'}
+                  </span>
+                )}
+              </div>
+
+              {discoverLoading && <MovieGridSkeleton count={10} />}
+
+              {!discoverLoading && discoverError && (
+                <ErrorState
+                  title="Unable to load recommendations"
+                  message={discoverError}
+                  onRetry={() => {
+                    lastDiscoverLoadedRef.current = { key: '', attempt: 0 };
+                    setDiscoverAttempt((n) => n + 1);
+                  }}
+                  onBack={() => handleNavigate('home')}
+                  backLabel="Back to Trending"
+                />
+              )}
+
+              {!discoverLoading && !discoverError && discoverState.movies.length === 0 && (
+                <EmptyCollectionState
+                  icon="search"
+                  title="No movies matched these filters"
+                  description={`No titles were found for ${discoverHeading}. Try switching categories, choosing another genre, or returning to Trending.`}
+                  actionLabel="Back to Trending"
+                  onAction={() => handleNavigate('home')}
+                />
+              )}
+
+              {!discoverLoading && !discoverError && discoverState.movies.length > 0 && (
+                <>
+                  <MovieGrid
+                    movies={discoverState.movies}
+                    wishlistIds={wishlistIds}
+                    onSelectMovie={handleSelectMovie}
+                    onToggleWishlist={handleToggleWishlist}
+                  />
+
+                  <div className="pt-4 flex flex-col items-center gap-3">
+                    {discoverLoadMoreError && (
+                      <p role="alert" className="text-xs sm:text-sm text-[#e0b85c]">
+                        {discoverLoadMoreError}
+                      </p>
+                    )}
+
+                    {hasMoreDiscover ? (
+                      <button
+                        type="button"
+                        onClick={handleLoadMoreDiscover}
+                        disabled={discoverLoadingMore}
+                        className="inline-flex items-center gap-2 rounded-lg border border-[#c9a84c]/45 bg-[#c9a84c]/15 px-6 py-2.5 text-sm font-semibold text-[#e5c76b] transition hover:bg-[#c9a84c]/25 disabled:opacity-60 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#c9a84c] cursor-pointer"
+                      >
+                        {discoverLoadingMore ? 'Loading more films...' : 'Load More Movies'}
+                      </button>
+                    ) : (
+                      <p className="text-xs text-[#6e6b64]">
+                        All available results loaded (page {discoverState.page} of{' '}
+                        {discoverState.totalPages})
+                      </p>
+                    )}
+                  </div>
+                </>
+              )}
+            </section>
+          </div>
+        )}
+
         {route.view === 'home' && (
-          <div className="space-y-12">
+          <div className="space-y-10">
             {trendingLoading && (
               <>
                 <HeroSkeleton />
+                <DiscoverControls
+                  selectedGenre=""
+                  selectedCategory=""
+                  isDiscoverActive={false}
+                  onSelectGenre={handleSelectDiscoverGenre}
+                  onSelectCategory={handleSelectDiscoverCategory}
+                  onReset={() => handleNavigate('home')}
+                />
                 <section aria-label="Loading trending movies" className="space-y-6">
                   <div className="h-8 w-56 rounded bg-white/10 animate-pulse" />
                   <MovieGridSkeleton count={10} />
@@ -526,16 +1008,35 @@ export default function App() {
             )}
 
             {!trendingLoading && trendingError && (
-              <ErrorState
-                title="Unable to load trending films"
-                message={trendingError}
-                onRetry={() => setTrendingAttempt((n) => n + 1)}
-              />
+              <>
+                <DiscoverControls
+                  selectedGenre=""
+                  selectedCategory=""
+                  isDiscoverActive={false}
+                  onSelectGenre={handleSelectDiscoverGenre}
+                  onSelectCategory={handleSelectDiscoverCategory}
+                  onReset={() => handleNavigate('home')}
+                />
+                <ErrorState
+                  title="Unable to load trending films"
+                  message={trendingError}
+                  onRetry={() => setTrendingAttempt((n) => n + 1)}
+                />
+              </>
             )}
 
             {!trendingLoading && !trendingError && (
               <>
                 <HeroSection movie={featuredMovie} onSelectMovie={handleSelectMovie} />
+
+                <DiscoverControls
+                  selectedGenre=""
+                  selectedCategory=""
+                  isDiscoverActive={false}
+                  onSelectGenre={handleSelectDiscoverGenre}
+                  onSelectCategory={handleSelectDiscoverCategory}
+                  onReset={() => handleNavigate('home')}
+                />
 
                 <section aria-label="Trending movies" className="space-y-6">
                   <div className="flex items-end justify-between border-b border-white/10 pb-4">
@@ -572,7 +1073,7 @@ export default function App() {
       </main>
 
       <footer className="border-t border-white/10 py-6 text-center text-xs text-[#6e6b64]">
-        MovieVerse 2.0 &mdash; Powered by our Express API &amp; TMDB metadata
+        MovieVerse 2.1 &mdash; Powered by our Express API &amp; TMDB metadata
       </footer>
     </div>
   );

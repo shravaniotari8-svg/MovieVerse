@@ -1,3 +1,9 @@
+import {
+  CATEGORY_THRESHOLDS,
+  DISCOVER_CATEGORIES,
+  DISCOVER_GENRES,
+  MAX_DISCOVER_PAGE,
+} from '../config/discoverConfig.js';
 import { config } from '../config/env.js';
 import { AppError } from '../middleware/errorHandler.js';
 
@@ -123,4 +129,64 @@ export async function fetchMovieDetails(movieId) {
     language: 'en-US',
   });
   return mapMovieDetails(data);
+}
+
+function underratedScore(movie) {
+  const rating = typeof movie.vote_average === 'number' ? movie.vote_average : 0;
+  const popularity = typeof movie.popularity === 'number' ? movie.popularity : 0;
+  return rating - Math.log10(Math.max(popularity, 1)) * 0.45;
+}
+
+export async function fetchDiscoverMovies({ genre = null, category = null, page = 1 } = {}) {
+  const categoryParams = category
+    ? DISCOVER_CATEGORIES[category].buildParams()
+    : {
+        sort_by: 'popularity.desc',
+        'vote_count.gte': CATEGORY_THRESHOLDS.defaultMinVotes,
+      };
+
+  const queryParams = {
+    include_adult: false,
+    include_video: false,
+    language: 'en-US',
+    page,
+    ...categoryParams,
+  };
+
+  if (genre) {
+    queryParams.with_genres = DISCOVER_GENRES[genre].tmdbGenreIds;
+  }
+
+  const data = await tmdbRequest('/discover/movie', queryParams);
+  const rawResults = Array.isArray(data?.results) ? data.results : [];
+  let movies = rawResults.map(mapMovieSummary);
+
+  if (category === 'latest') {
+    const today = new Date().toISOString().slice(0, 10);
+    movies = movies.filter(
+      (movie) => Boolean(movie.release_date) && movie.release_date <= today,
+    );
+  } else if (category === 'classics') {
+    movies = movies.filter(
+      (movie) =>
+        Boolean(movie.release_date) &&
+        movie.release_date <= CATEGORY_THRESHOLDS.classicsMaxReleaseDate,
+    );
+  } else if (category === 'underrated') {
+    movies = [...movies].sort((a, b) => underratedScore(b) - underratedScore(a));
+  }
+
+  const rawTotalPages = typeof data?.total_pages === 'number' ? data.total_pages : 1;
+  const totalPages = Math.max(1, Math.min(rawTotalPages, MAX_DISCOVER_PAGE));
+
+  return {
+    movies,
+    meta: {
+      page,
+      totalPages,
+      totalResults: typeof data?.total_results === 'number' ? data.total_results : movies.length,
+      genre,
+      category,
+    },
+  };
 }
